@@ -106,7 +106,7 @@ describe("AMM Tests", () => {
 
     const { result, events } = swap(alice, 100000, true);
 
-    expect(result).toBeOk(Cl.bool(true));
+    expect(result).toBeOk(Cl.uint(43183));
     expect(events[0].data.amount).toBe("100000");
     expect(events[1].data.amount).toBe("43183");
   });
@@ -131,6 +131,169 @@ describe("AMM Tests", () => {
       withdrawableTokenOnePreSwap
     );
     expect(tokenTwoAmountWithdrawn).toBeLessThan(withdrawableTokenTwoPreSwap);
+  });
+
+  describe("STX Support", () => {
+    it("allows creating a pool with STX as token-0", () => {
+      const { result } = simnet.callPublicFn(
+        "amm",
+        "create-pool-stx-token-0",
+        [mockTokenOne, Cl.uint(500)],
+        alice
+      );
+      expect(result).toBeOk(Cl.bool(true));
+    });
+
+    it("allows adding liquidity to STX pool", () => {
+      simnet.callPublicFn(
+        "amm",
+        "create-pool-stx-token-0",
+        [mockTokenOne, Cl.uint(500)],
+        alice
+      );
+
+      const { result } = simnet.callPublicFn(
+        "amm",
+        "add-liquidity-stx-token-0",
+        [
+          mockTokenOne,
+          Cl.uint(500),
+          Cl.uint(1000000),
+          Cl.uint(500000),
+          Cl.uint(0),
+          Cl.uint(0),
+        ],
+        alice
+      );
+      expect(result).toBeOk(Cl.bool(true));
+    });
+
+    it("allows swapping STX for tokens", () => {
+      simnet.callPublicFn(
+        "amm",
+        "create-pool-stx-token-0",
+        [mockTokenOne, Cl.uint(500)],
+        alice
+      );
+
+      simnet.callPublicFn(
+        "amm",
+        "add-liquidity-stx-token-0",
+        [
+          mockTokenOne,
+          Cl.uint(500),
+          Cl.uint(1000000),
+          Cl.uint(500000),
+          Cl.uint(0),
+          Cl.uint(0),
+        ],
+        alice
+      );
+
+      const { result } = simnet.callPublicFn(
+        "amm",
+        "swap-stx-token-0",
+        [mockTokenOne, Cl.uint(500), Cl.uint(100000), Cl.bool(true)],
+        alice
+      );
+
+      expect(result).toBeOk(Cl.uint(43183));
+    });
+
+    it("allows removing liquidity from STX pool", () => {
+      simnet.callPublicFn(
+        "amm",
+        "create-pool-stx-token-0",
+        [mockTokenOne, Cl.uint(500)],
+        alice
+      );
+
+      simnet.callPublicFn(
+        "amm",
+        "add-liquidity-stx-token-0",
+        [
+          mockTokenOne,
+          Cl.uint(500),
+          Cl.uint(1000000),
+          Cl.uint(500000),
+          Cl.uint(0),
+          Cl.uint(0),
+        ],
+        alice
+      );
+
+      const { result } = simnet.callPublicFn(
+        "amm",
+        "remove-liquidity-stx-token-0",
+        [mockTokenOne, Cl.uint(500), Cl.uint(100000)],
+        alice
+      );
+
+      expect(result).toBeOk(Cl.bool(true));
+    });
+  });
+
+  describe("Multi-hop Swaps", () => {
+    it("allows 2-hop swaps", () => {
+      // Create two pools: mockTokenOne/mockTokenTwo and mockTokenTwo/mockTokenThird
+      // We need a third token
+      const mockTokenThird = Cl.contractPrincipal(deployer, "mock-token-3");
+
+      // Mint tokens for alice
+      simnet.callPublicFn(
+        "mock-token-3",
+        "mint",
+        [Cl.uint(1_000_000_000), Cl.principal(alice)],
+        alice
+      );
+
+      // Create first pool (mockTokenOne/mockTokenTwo)
+      createPool();
+      addLiquidity(alice, 1000000, 500000);
+
+      // Create second pool (mockTokenTwo/mockTokenThird)
+      simnet.callPublicFn(
+        "amm",
+        "create-pool",
+        [mockTokenTwo, mockTokenThird, Cl.uint(500)],
+        alice
+      );
+
+      simnet.callPublicFn(
+        "amm",
+        "add-liquidity",
+        [
+          mockTokenTwo,
+          mockTokenThird,
+          Cl.uint(500),
+          Cl.uint(500000),
+          Cl.uint(250000),
+          Cl.uint(0),
+          Cl.uint(0),
+        ],
+        alice
+      );
+
+      // Perform multi-hop swap: mockTokenOne -> mockTokenTwo -> mockTokenThird
+      const { result } = simnet.callPublicFn(
+        "amm",
+        "multi-hop-swap-2",
+        [
+          mockTokenOne,
+          mockTokenTwo,
+          mockTokenThird,
+          Cl.uint(500),
+          Cl.uint(500),
+          Cl.uint(100000),
+          Cl.uint(0),
+        ],
+        alice
+      );
+
+      // Should return some amount of mockTokenThird
+      // The swap works through two pools, so we get back some amount > 0
+      expect(result).toBeOk(Cl.uint(18882));
+    });
   });
 });
 

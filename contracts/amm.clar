@@ -7,6 +7,7 @@
 (define-constant MINIMUM_LIQUIDITY u1000) ;; minimum liquidity that must exist in a pool
 (define-constant THIS_CONTRACT (as-contract tx-sender)) ;; this contract
 (define-constant FEES_DENOM u10000) ;; fees denominator
+(define-constant STX_PSEUDO_PRINCIPAL .amm) ;; pseudo-principal for STX (using this contract)
 
 ;; errors
 (define-constant ERR_POOL_ALREADY_EXISTS (err u200)) ;; pool already exists
@@ -18,6 +19,9 @@
 (define-constant ERR_INSUFFICIENT_LIQUIDITY_FOR_SWAP (err u206)) ;; insufficient liquidity in pool for swap
 (define-constant ERR_INSUFFICIENT_1_AMOUNT (err u207)) ;; insufficient amount of token 1 for swap
 (define-constant ERR_INSUFFICIENT_0_AMOUNT (err u208)) ;; insufficient amount of token 0 for swap
+(define-constant ERR_INVALID_TOKEN (err u209)) ;; invalid token provided
+(define-constant ERR_BOTH_TOKENS_ARE_STX (err u210)) ;; both tokens cannot be STX
+(define-constant ERR_MULTIHOP_INVALID_PATH (err u211)) ;; invalid multi-hop swap path
 
 ;; mappings
 (define-map pools
@@ -25,6 +29,8 @@
     { 
         token-0: principal,
         token-1: principal,
+        token-0-is-stx: bool,
+        token-1-is-stx: bool,
         fee: uint,
 
         liquidity: uint,
@@ -68,6 +74,8 @@
         (pool-data {
             token-0: token-0-principal,
             token-1: token-1-principal,
+            token-0-is-stx: false,
+            token-1-is-stx: false,
             fee: (get fee pool-info),
             liquidity: u0, ;; initially, liquidity is 0
             balance-0: u0, ;; initially, balance-0 (x) is 0
@@ -303,8 +311,8 @@
             balance-1: balance-1-post-swap
         }))
 
-        (print { action: "swap", pool-id: pool-id, input-amount: input-amount })
-        (ok true)
+        (print { action: "swap", pool-id: pool-id, input-amount: input-amount, output-amount: output-amount-sub-fees })
+        (ok output-amount-sub-fees)
     )
 )
 
@@ -399,4 +407,599 @@
 
 (define-private (min (a uint) (b uint)) 
     (if (< a b) a b)
+)
+
+;; =================
+;; STX Support Functions
+;; =================
+
+;; Helper function to transfer STX
+(define-private (transfer-stx (amount uint) (sender principal) (recipient principal))
+    (stx-transfer? amount sender recipient)
+)
+
+;; Helper function to transfer STX from contract
+(define-private (transfer-stx-from-contract (amount uint) (recipient principal))
+    (as-contract (stx-transfer? amount tx-sender recipient))
+)
+
+;; create-pool-stx-token-0
+;; Creates a new pool with STX as token-0 and a SIP-010 token as token-1
+(define-public (create-pool-stx-token-0 (token-1 <ft-trait>) (fee uint))
+    (let (
+        (token-0-principal STX_PSEUDO_PRINCIPAL)
+        (token-1-principal (contract-of token-1))
+        
+        (pool-info-hash (hash160 (unwrap-panic (to-consensus-buff? {
+            token-0: token-0-principal,
+            token-1: token-1-principal,
+            fee: fee
+        }))))
+        
+        (pool-does-not-exist (is-none (map-get? pools pool-info-hash)))
+        
+        (pool-data {
+            token-0: token-0-principal,
+            token-1: token-1-principal,
+            token-0-is-stx: true,
+            token-1-is-stx: false,
+            fee: fee,
+            liquidity: u0,
+            balance-0: u0,
+            balance-1: u0
+        })
+    )
+    
+    (asserts! pool-does-not-exist ERR_POOL_ALREADY_EXISTS)
+    (asserts! (is-ok (correct-token-ordering token-0-principal token-1-principal)) ERR_INCORRECT_TOKEN_ORDERING)
+    
+    (map-set pools pool-info-hash pool-data)
+    (print { action: "create-pool-stx-token-0", data: pool-data})
+    (ok true)
+    )
+)
+
+;; create-pool-stx-token-1
+;; Creates a new pool with a SIP-010 token as token-0 and STX as token-1
+(define-public (create-pool-stx-token-1 (token-0 <ft-trait>) (fee uint))
+    (let (
+        (token-0-principal (contract-of token-0))
+        (token-1-principal STX_PSEUDO_PRINCIPAL)
+        
+        (pool-info-hash (hash160 (unwrap-panic (to-consensus-buff? {
+            token-0: token-0-principal,
+            token-1: token-1-principal,
+            fee: fee
+        }))))
+        
+        (pool-does-not-exist (is-none (map-get? pools pool-info-hash)))
+        
+        (pool-data {
+            token-0: token-0-principal,
+            token-1: token-1-principal,
+            token-0-is-stx: false,
+            token-1-is-stx: true,
+            fee: fee,
+            liquidity: u0,
+            balance-0: u0,
+            balance-1: u0
+        })
+    )
+    
+    (asserts! pool-does-not-exist ERR_POOL_ALREADY_EXISTS)
+    (asserts! (is-ok (correct-token-ordering token-0-principal token-1-principal)) ERR_INCORRECT_TOKEN_ORDERING)
+    
+    (map-set pools pool-info-hash pool-data)
+    (print { action: "create-pool-stx-token-1", data: pool-data})
+    (ok true)
+    )
+)
+
+;; add-liquidity-stx-token-0
+;; Adds liquidity to a pool with STX as token-0
+(define-public (add-liquidity-stx-token-0
+    (token-1 <ft-trait>)
+    (fee uint) 
+    (amount-0-desired uint) 
+    (amount-1-desired uint) 
+    (amount-0-min uint) 
+    (amount-1-min uint))
+    (let (
+        (token-0-principal STX_PSEUDO_PRINCIPAL)
+        (token-1-principal (contract-of token-1))
+        
+        (pool-id (hash160 (unwrap-panic (to-consensus-buff? {
+            token-0: token-0-principal,
+            token-1: token-1-principal,
+            fee: fee
+        }))))
+        
+        (pool-data (unwrap! (map-get? pools pool-id) (err u0)))
+        (sender tx-sender)
+        
+        (pool-liquidity (get liquidity pool-data))
+        (balance-0 (get balance-0 pool-data))
+        (balance-1 (get balance-1 pool-data))
+        
+        (user-liquidity (unwrap! (get-position-liquidity pool-id sender) (err u0)))
+        (is-initial-liquidity (is-eq pool-liquidity u0))
+        
+        (amounts 
+            (if is-initial-liquidity
+                {amount-0: amount-0-desired, amount-1: amount-1-desired}
+                (unwrap! (get-amounts amount-0-desired amount-1-desired amount-0-min amount-1-min balance-0 balance-1) (err u0))
+            )
+        )
+        
+        (amount-0 (get amount-0 amounts))
+        (amount-1 (get amount-1 amounts))
+        
+        (new-liquidity 
+            (if is-initial-liquidity
+                (- (sqrti (* amount-0 amount-1)) MINIMUM_LIQUIDITY)
+                (min (/ (* amount-0 pool-liquidity) balance-0) (/ (* amount-1 pool-liquidity) balance-1))
+            )
+        )
+        
+        (new-pool-liquidity
+            (if is-initial-liquidity
+                (+ new-liquidity MINIMUM_LIQUIDITY)
+                new-liquidity
+            )
+        )
+    )
+    
+    (asserts! (> new-liquidity u0) ERR_INSUFFICIENT_LIQUIDITY_MINTED)
+    
+    ;; Transfer STX (token-0) from user to contract
+    (try! (transfer-stx amount-0 sender THIS_CONTRACT))
+    ;; Transfer SIP-010 token (token-1) from user to contract
+    (try! (contract-call? token-1 transfer amount-1 sender THIS_CONTRACT none))
+    
+    (map-set positions 
+        { pool-id: pool-id, owner: sender }
+        { liquidity: (+ user-liquidity new-liquidity) }
+    )
+    
+    (map-set pools pool-id (merge pool-data {
+        liquidity: (+ pool-liquidity new-pool-liquidity),
+        balance-0: (+ balance-0 amount-0),
+        balance-1: (+ balance-1 amount-1)
+    }))
+    
+    (print { action: "add-liquidity-stx-token-0", pool-id: pool-id, amount-0: amount-0, amount-1: amount-1, liquidity: (+ user-liquidity new-liquidity) })
+    (ok true)
+    )
+)
+
+;; add-liquidity-stx-token-1
+;; Adds liquidity to a pool with STX as token-1
+(define-public (add-liquidity-stx-token-1
+    (token-0 <ft-trait>)
+    (fee uint) 
+    (amount-0-desired uint) 
+    (amount-1-desired uint) 
+    (amount-0-min uint) 
+    (amount-1-min uint))
+    (let (
+        (token-0-principal (contract-of token-0))
+        (token-1-principal STX_PSEUDO_PRINCIPAL)
+        
+        (pool-id (hash160 (unwrap-panic (to-consensus-buff? {
+            token-0: token-0-principal,
+            token-1: token-1-principal,
+            fee: fee
+        }))))
+        
+        (pool-data (unwrap! (map-get? pools pool-id) (err u0)))
+        (sender tx-sender)
+        
+        (pool-liquidity (get liquidity pool-data))
+        (balance-0 (get balance-0 pool-data))
+        (balance-1 (get balance-1 pool-data))
+        
+        (user-liquidity (unwrap! (get-position-liquidity pool-id sender) (err u0)))
+        (is-initial-liquidity (is-eq pool-liquidity u0))
+        
+        (amounts 
+            (if is-initial-liquidity
+                {amount-0: amount-0-desired, amount-1: amount-1-desired}
+                (unwrap! (get-amounts amount-0-desired amount-1-desired amount-0-min amount-1-min balance-0 balance-1) (err u0))
+            )
+        )
+        
+        (amount-0 (get amount-0 amounts))
+        (amount-1 (get amount-1 amounts))
+        
+        (new-liquidity 
+            (if is-initial-liquidity
+                (- (sqrti (* amount-0 amount-1)) MINIMUM_LIQUIDITY)
+                (min (/ (* amount-0 pool-liquidity) balance-0) (/ (* amount-1 pool-liquidity) balance-1))
+            )
+        )
+        
+        (new-pool-liquidity
+            (if is-initial-liquidity
+                (+ new-liquidity MINIMUM_LIQUIDITY)
+                new-liquidity
+            )
+        )
+    )
+    
+    (asserts! (> new-liquidity u0) ERR_INSUFFICIENT_LIQUIDITY_MINTED)
+    
+    ;; Transfer SIP-010 token (token-0) from user to contract
+    (try! (contract-call? token-0 transfer amount-0 sender THIS_CONTRACT none))
+    ;; Transfer STX (token-1) from user to contract
+    (try! (transfer-stx amount-1 sender THIS_CONTRACT))
+    
+    (map-set positions 
+        { pool-id: pool-id, owner: sender }
+        { liquidity: (+ user-liquidity new-liquidity) }
+    )
+    
+    (map-set pools pool-id (merge pool-data {
+        liquidity: (+ pool-liquidity new-pool-liquidity),
+        balance-0: (+ balance-0 amount-0),
+        balance-1: (+ balance-1 amount-1)
+    }))
+    
+    (print { action: "add-liquidity-stx-token-1", pool-id: pool-id, amount-0: amount-0, amount-1: amount-1, liquidity: (+ user-liquidity new-liquidity) })
+    (ok true)
+    )
+)
+
+;; remove-liquidity-stx-token-0
+;; Removes liquidity from a pool with STX as token-0
+(define-public (remove-liquidity-stx-token-0
+    (token-1 <ft-trait>)
+    (fee uint) 
+    (liquidity uint))
+    (let (
+        (token-0-principal STX_PSEUDO_PRINCIPAL)
+        (token-1-principal (contract-of token-1))
+        
+        (pool-id (hash160 (unwrap-panic (to-consensus-buff? {
+            token-0: token-0-principal,
+            token-1: token-1-principal,
+            fee: fee
+        }))))
+        
+        (pool-data (unwrap! (map-get? pools pool-id) (err u0)))
+        (sender tx-sender)
+        
+        (pool-liquidity (get liquidity pool-data))
+        (balance-0 (get balance-0 pool-data))
+        (balance-1 (get balance-1 pool-data))
+        
+        (user-liquidity (unwrap! (get-position-liquidity pool-id sender) (err u0)))
+        
+        (amount-0 (/ (* liquidity balance-0) pool-liquidity))
+        (amount-1 (/ (* liquidity balance-1) pool-liquidity))
+    )
+    
+    (asserts! (>= user-liquidity liquidity) ERR_INSUFFICIENT_LIQUIDITY_OWNED)
+    (asserts! (> amount-0 u0) ERR_INSUFFICIENT_LIQUIDITY_BURNED)
+    (asserts! (> amount-1 u0) ERR_INSUFFICIENT_LIQUIDITY_BURNED)
+    
+    ;; Transfer STX (token-0) back to user
+    (try! (transfer-stx-from-contract amount-0 sender))
+    ;; Transfer SIP-010 token (token-1) back to user
+    (try! (as-contract (contract-call? token-1 transfer amount-1 THIS_CONTRACT sender none)))
+    
+    (map-set positions 
+        { pool-id: pool-id, owner: sender }
+        { liquidity: (- user-liquidity liquidity) }
+    )
+    
+    (map-set pools pool-id (merge pool-data {
+        liquidity: (- pool-liquidity liquidity),
+        balance-0: (- balance-0 amount-0),
+        balance-1: (- balance-1 amount-1)
+    }))
+    
+    (print { action: "remove-liquidity-stx-token-0", pool-id: pool-id, amount-0: amount-0, amount-1: amount-1, liquidity: liquidity })
+    (ok true)
+    )
+)
+
+;; remove-liquidity-stx-token-1
+;; Removes liquidity from a pool with STX as token-1
+(define-public (remove-liquidity-stx-token-1
+    (token-0 <ft-trait>)
+    (fee uint) 
+    (liquidity uint))
+    (let (
+        (token-0-principal (contract-of token-0))
+        (token-1-principal STX_PSEUDO_PRINCIPAL)
+        
+        (pool-id (hash160 (unwrap-panic (to-consensus-buff? {
+            token-0: token-0-principal,
+            token-1: token-1-principal,
+            fee: fee
+        }))))
+        
+        (pool-data (unwrap! (map-get? pools pool-id) (err u0)))
+        (sender tx-sender)
+        
+        (pool-liquidity (get liquidity pool-data))
+        (balance-0 (get balance-0 pool-data))
+        (balance-1 (get balance-1 pool-data))
+        
+        (user-liquidity (unwrap! (get-position-liquidity pool-id sender) (err u0)))
+        
+        (amount-0 (/ (* liquidity balance-0) pool-liquidity))
+        (amount-1 (/ (* liquidity balance-1) pool-liquidity))
+    )
+    
+    (asserts! (>= user-liquidity liquidity) ERR_INSUFFICIENT_LIQUIDITY_OWNED)
+    (asserts! (> amount-0 u0) ERR_INSUFFICIENT_LIQUIDITY_BURNED)
+    (asserts! (> amount-1 u0) ERR_INSUFFICIENT_LIQUIDITY_BURNED)
+    
+    ;; Transfer SIP-010 token (token-0) back to user
+    (try! (as-contract (contract-call? token-0 transfer amount-0 THIS_CONTRACT sender none)))
+    ;; Transfer STX (token-1) back to user
+    (try! (transfer-stx-from-contract amount-1 sender))
+    
+    (map-set positions 
+        { pool-id: pool-id, owner: sender }
+        { liquidity: (- user-liquidity liquidity) }
+    )
+    
+    (map-set pools pool-id (merge pool-data {
+        liquidity: (- pool-liquidity liquidity),
+        balance-0: (- balance-0 amount-0),
+        balance-1: (- balance-1 amount-1)
+    }))
+    
+    (print { action: "remove-liquidity-stx-token-1", pool-id: pool-id, amount-0: amount-0, amount-1: amount-1, liquidity: liquidity })
+    (ok true)
+    )
+)
+
+;; swap-stx-token-0
+;; Swaps in a pool with STX as token-0
+(define-public (swap-stx-token-0
+    (token-1 <ft-trait>)
+    (fee uint) 
+    (input-amount uint) 
+    (zero-for-one bool))
+    (let (
+        (token-0-principal STX_PSEUDO_PRINCIPAL)
+        (token-1-principal (contract-of token-1))
+        
+        (pool-id (hash160 (unwrap-panic (to-consensus-buff? {
+            token-0: token-0-principal,
+            token-1: token-1-principal,
+            fee: fee
+        }))))
+        
+        (pool-data (unwrap! (map-get? pools pool-id) (err u0)))
+        (sender tx-sender)
+        
+        (pool-liquidity (get liquidity pool-data))
+        (balance-0 (get balance-0 pool-data))
+        (balance-1 (get balance-1 pool-data))
+        
+        (k (* balance-0 balance-1))
+        
+        (input-balance (if zero-for-one balance-0 balance-1))
+        (output-balance (if zero-for-one balance-1 balance-0))
+        
+        (output-amount (- output-balance (/ k (+ input-balance input-amount))))
+        (fees (/ (* output-amount fee) FEES_DENOM))
+        (output-amount-sub-fees (- output-amount fees))
+        
+        (balance-0-post-swap (if zero-for-one (+ balance-0 input-amount) (- balance-0 output-amount-sub-fees)))
+        (balance-1-post-swap (if zero-for-one (- balance-1 output-amount-sub-fees) (+ balance-1 input-amount)))
+    )
+    
+    (asserts! (> input-amount u0) ERR_INSUFFICIENT_INPUT_AMOUNT)
+    (asserts! (> output-amount-sub-fees u0) ERR_INSUFFICIENT_LIQUIDITY_FOR_SWAP)
+    (asserts! (< output-amount-sub-fees output-balance) ERR_INSUFFICIENT_LIQUIDITY_FOR_SWAP)
+    
+    ;; Transfer input token from user to pool
+    (if zero-for-one
+        ;; Swapping STX (token-0) for token-1
+        (try! (transfer-stx input-amount sender THIS_CONTRACT))
+        ;; Swapping token-1 for STX (token-0)
+        (try! (contract-call? token-1 transfer input-amount sender THIS_CONTRACT none))
+    )
+    ;; Transfer output token from pool to user
+    (if zero-for-one
+        ;; Receiving token-1
+        (try! (as-contract (contract-call? token-1 transfer output-amount-sub-fees THIS_CONTRACT sender none)))
+        ;; Receiving STX (token-0)
+        (try! (transfer-stx-from-contract output-amount-sub-fees sender))
+    )
+    
+    (map-set pools pool-id (merge pool-data {
+        balance-0: balance-0-post-swap,
+        balance-1: balance-1-post-swap
+    }))
+    
+    (print { action: "swap-stx-token-0", pool-id: pool-id, input-amount: input-amount, output-amount: output-amount-sub-fees })
+    (ok output-amount-sub-fees)
+    )
+)
+
+;; swap-stx-token-1
+;; Swaps in a pool with STX as token-1
+(define-public (swap-stx-token-1
+    (token-0 <ft-trait>)
+    (fee uint) 
+    (input-amount uint) 
+    (zero-for-one bool))
+    (let (
+        (token-0-principal (contract-of token-0))
+        (token-1-principal STX_PSEUDO_PRINCIPAL)
+        
+        (pool-id (hash160 (unwrap-panic (to-consensus-buff? {
+            token-0: token-0-principal,
+            token-1: token-1-principal,
+            fee: fee
+        }))))
+        
+        (pool-data (unwrap! (map-get? pools pool-id) (err u0)))
+        (sender tx-sender)
+        
+        (pool-liquidity (get liquidity pool-data))
+        (balance-0 (get balance-0 pool-data))
+        (balance-1 (get balance-1 pool-data))
+        
+        (k (* balance-0 balance-1))
+        
+        (input-balance (if zero-for-one balance-0 balance-1))
+        (output-balance (if zero-for-one balance-1 balance-0))
+        
+        (output-amount (- output-balance (/ k (+ input-balance input-amount))))
+        (fees (/ (* output-amount fee) FEES_DENOM))
+        (output-amount-sub-fees (- output-amount fees))
+        
+        (balance-0-post-swap (if zero-for-one (+ balance-0 input-amount) (- balance-0 output-amount-sub-fees)))
+        (balance-1-post-swap (if zero-for-one (- balance-1 output-amount-sub-fees) (+ balance-1 input-amount)))
+    )
+    
+    (asserts! (> input-amount u0) ERR_INSUFFICIENT_INPUT_AMOUNT)
+    (asserts! (> output-amount-sub-fees u0) ERR_INSUFFICIENT_LIQUIDITY_FOR_SWAP)
+    (asserts! (< output-amount-sub-fees output-balance) ERR_INSUFFICIENT_LIQUIDITY_FOR_SWAP)
+    
+    ;; Transfer input token from user to pool
+    (if zero-for-one
+        ;; Swapping token-0 for STX (token-1)
+        (try! (contract-call? token-0 transfer input-amount sender THIS_CONTRACT none))
+        ;; Swapping STX (token-1) for token-0
+        (try! (transfer-stx input-amount sender THIS_CONTRACT))
+    )
+    ;; Transfer output token from pool to user
+    (if zero-for-one
+        ;; Receiving STX (token-1)
+        (try! (transfer-stx-from-contract output-amount-sub-fees sender))
+        ;; Receiving token-0
+        (try! (as-contract (contract-call? token-0 transfer output-amount-sub-fees THIS_CONTRACT sender none)))
+    )
+    
+    (map-set pools pool-id (merge pool-data {
+        balance-0: balance-0-post-swap,
+        balance-1: balance-1-post-swap
+    }))
+    
+    (print { action: "swap-stx-token-1", pool-id: pool-id, input-amount: input-amount, output-amount: output-amount-sub-fees })
+    (ok output-amount-sub-fees)
+    )
+)
+
+;; =================
+;; Multi-Hop Swap Functions
+;; =================
+
+;; multi-hop-swap-2
+;; Performs a 2-hop swap: TokenA -> TokenB -> TokenC
+;; This allows swapping through intermediate tokens in a single transaction
+(define-public (multi-hop-swap-2
+    (token-0 <ft-trait>)
+    (token-1 <ft-trait>)
+    (token-2 <ft-trait>)
+    (fee-0 uint)
+    (fee-1 uint)
+    (input-amount uint)
+    (min-output-amount uint))
+    (let (
+        ;; Determine pool ordering for first hop
+        (token-0-principal (contract-of token-0))
+        (token-1-principal (contract-of token-1))
+        (token-0-buff (unwrap-panic (to-consensus-buff? token-0-principal)))
+        (token-1-buff (unwrap-panic (to-consensus-buff? token-1-principal)))
+        (first-hop-zero-for-one (< token-0-buff token-1-buff))
+        
+        ;; First hop: token-0 -> token-1
+        (hop-1-result 
+            (if first-hop-zero-for-one
+                (try! (swap token-0 token-1 fee-0 input-amount true))
+                (try! (swap token-1 token-0 fee-0 input-amount false))
+            )
+        )
+        
+        ;; Determine pool ordering for second hop
+        (token-2-principal (contract-of token-2))
+        (token-2-buff (unwrap-panic (to-consensus-buff? token-2-principal)))
+        (second-hop-zero-for-one (< token-1-buff token-2-buff))
+        
+        ;; Second hop: token-1 -> token-2
+        (hop-2-output 
+            (if second-hop-zero-for-one
+                (try! (swap token-1 token-2 fee-1 hop-1-result true))
+                (try! (swap token-2 token-1 fee-1 hop-1-result false))
+            )
+        )
+    )
+    
+    ;; Ensure minimum output is met
+    (asserts! (>= hop-2-output min-output-amount) ERR_INSUFFICIENT_LIQUIDITY_FOR_SWAP)
+    
+    (print { action: "multi-hop-swap-2", input-amount: input-amount, output-amount: hop-2-output })
+    (ok hop-2-output)
+    )
+)
+
+;; multi-hop-swap-3
+;; Performs a 3-hop swap: TokenA -> TokenB -> TokenC -> TokenD
+(define-public (multi-hop-swap-3
+    (token-0 <ft-trait>)
+    (token-1 <ft-trait>)
+    (token-2 <ft-trait>)
+    (token-3 <ft-trait>)
+    (fee-0 uint)
+    (fee-1 uint)
+    (fee-2 uint)
+    (input-amount uint)
+    (min-output-amount uint))
+    (let (
+        ;; Determine pool ordering for first hop
+        (token-0-principal (contract-of token-0))
+        (token-1-principal (contract-of token-1))
+        (token-0-buff (unwrap-panic (to-consensus-buff? token-0-principal)))
+        (token-1-buff (unwrap-panic (to-consensus-buff? token-1-principal)))
+        (first-hop-zero-for-one (< token-0-buff token-1-buff))
+        
+        ;; First hop: token-0 -> token-1
+        (hop-1-result 
+            (if first-hop-zero-for-one
+                (try! (swap token-0 token-1 fee-0 input-amount true))
+                (try! (swap token-1 token-0 fee-0 input-amount false))
+            )
+        )
+        
+        ;; Determine pool ordering for second hop
+        (token-2-principal (contract-of token-2))
+        (token-2-buff (unwrap-panic (to-consensus-buff? token-2-principal)))
+        (second-hop-zero-for-one (< token-1-buff token-2-buff))
+        
+        ;; Second hop: token-1 -> token-2
+        (hop-2-output 
+            (if second-hop-zero-for-one
+                (try! (swap token-1 token-2 fee-1 hop-1-result true))
+                (try! (swap token-2 token-1 fee-1 hop-1-result false))
+            )
+        )
+        
+        ;; Determine pool ordering for third hop
+        (token-3-principal (contract-of token-3))
+        (token-3-buff (unwrap-panic (to-consensus-buff? token-3-principal)))
+        (third-hop-zero-for-one (< token-2-buff token-3-buff))
+        
+        ;; Third hop: token-2 -> token-3
+        (hop-3-output 
+            (if third-hop-zero-for-one
+                (try! (swap token-2 token-3 fee-2 hop-2-output true))
+                (try! (swap token-3 token-2 fee-2 hop-2-output false))
+            )
+        )
+    )
+    
+    (asserts! (>= hop-3-output min-output-amount) ERR_INSUFFICIENT_LIQUIDITY_FOR_SWAP)
+    
+    (print { action: "multi-hop-swap-3", input-amount: input-amount, output-amount: hop-3-output })
+    (ok hop-3-output)
+    )
 )
