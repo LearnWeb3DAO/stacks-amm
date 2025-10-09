@@ -23,6 +23,11 @@ path = 'contracts/mock-token.clar'
 clarity_version = 2
 epoch = 2.5
 
+[contracts.mock-token-3]
+path = 'contracts/mock-token.clar'
+clarity_version = 3
+epoch = 3.0
+
 [repl.analysis]
 passes = ['check_checker']
 

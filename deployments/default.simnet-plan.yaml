@@ -75,4 +75,9 @@ plan:
             emulated-sender: ST1PQHQKV0RJXZFY1DGX8MNSNYVE3VGZJSRTPGZGM
             path: contracts/mock-token.clar
             clarity-version: 3
+        - emulated-contract-publish:
+            contract-name: mock-token-3
+            emulated-sender: ST1PQHQKV0RJXZFY1DGX8MNSNYVE3VGZJSRTPGZGM
+            path: contracts/mock-token.clar
+            clarity-version: 3
       epoch: "3.0"
