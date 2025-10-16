@@ -1,6 +1,8 @@
 import {
   addLiquidity,
+  checkPoolExists,
   createPool,
+  getPoolIdForTokens,
   Pool,
   removeLiquidity,
   swap,
@@ -19,6 +21,18 @@ const appDetails = {
   name: "Full Range AMM",
   icon: "https://cryptologos.cc/logos/stacks-stx-logo.png",
 };
+
+// Pool existence interfaces for external use
+export interface UsePoolExistsResult {
+  exists: boolean | null;
+  loading: boolean;
+  error: string | null;
+  refetch: () => void;
+}
+
+export interface UsePoolExistsByTokensResult extends UsePoolExistsResult {
+  poolId: string | null;
+}
 
 export function useStacks() {
   const [userData, setUserData] = useState<UserData | null>(null);
@@ -129,6 +143,25 @@ export function useStacks() {
     }
   }
 
+  // Pool existence functions
+  async function checkPoolExistence(poolId: string): Promise<boolean> {
+    try {
+      return await checkPoolExists(poolId);
+    } catch (err) {
+      console.error("Error checking pool existence:", err);
+      return false;
+    }
+  }
+
+  async function getPoolIdForTokenPair(token0: string, token1: string, fee: number): Promise<string | null> {
+    try {
+      return await getPoolIdForTokens(token0, token1, fee);
+    } catch (err) {
+      console.error("Error getting pool ID:", err);
+      return null;
+    }
+  }
+
   useEffect(() => {
     if (userSession.isSignInPending()) {
       userSession.handlePendingSignIn().then((userData) => {
@@ -147,5 +180,97 @@ export function useStacks() {
     handleRemoveLiquidity,
     connectWallet,
     disconnectWallet,
+    checkPoolExistence,
+    getPoolIdForTokenPair,
+  };
+}
+
+// Dedicated pool existence hooks
+export function usePoolExists(poolId: string | null): UsePoolExistsResult {
+  const [exists, setExists] = useState<boolean | null>(null);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const checkExists = async () => {
+    if (!poolId) {
+      setExists(null);
+      setLoading(false);
+      setError(null);
+      return;
+    }
+
+    setLoading(true);
+    setError(null);
+
+    try {
+      const result = await checkPoolExists(poolId);
+      setExists(result);
+    } catch (err) {
+      const errorMessage = err instanceof Error ? err.message : "Failed to check pool existence";
+      setError(errorMessage);
+      setExists(null);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    checkExists();
+  }, [poolId]);
+
+  return {
+    exists,
+    loading,
+    error,
+    refetch: checkExists,
+  };
+}
+
+export function usePoolExistsByTokens(
+  token0: string | null,
+  token1: string | null,
+  fee: number | null
+): UsePoolExistsByTokensResult {
+  const [poolId, setPoolId] = useState<string | null>(null);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const poolExistsResult = usePoolExists(poolId);
+
+  const checkPoolId = async () => {
+    if (!token0 || !token1 || fee === null) {
+      setPoolId(null);
+      setError(null);
+      return;
+    }
+
+    setLoading(true);
+    setError(null);
+
+    try {
+      const id = await getPoolIdForTokens(token0, token1, fee);
+      setPoolId(id);
+    } catch (err) {
+      const errorMessage = err instanceof Error ? err.message : "Failed to get pool ID";
+      setError(errorMessage);
+      setPoolId(null);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    checkPoolId();
+  }, [token0, token1, fee]);
+
+  return {
+    poolId,
+    exists: poolExistsResult.exists,
+    loading: loading || poolExistsResult.loading,
+    error: error || poolExistsResult.error,
+    refetch: () => {
+      checkPoolId();
+      poolExistsResult.refetch();
+    },
   };
 }

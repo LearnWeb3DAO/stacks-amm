@@ -247,3 +247,55 @@ export async function getUserLiquidity(pool: Pool, user: string) {
   if (userLiquidityResult.value.type !== "uint") return 0;
   return parseInt(userLiquidityResult.value.value.toString());
 }
+
+export async function checkPoolExists(poolId: string): Promise<boolean> {
+  try {
+    const poolExistsResult = await fetchCallReadOnlyFunction({
+      contractAddress: AMM_CONTRACT_ADDRESS,
+      contractName: AMM_CONTRACT_NAME,
+      functionName: "pool-exists",
+      functionArgs: [bufferCV(Buffer.from(poolId, "hex"))],
+      senderAddress: AMM_CONTRACT_ADDRESS,
+      network: STACKS_TESTNET,
+    });
+
+    if (poolExistsResult.type !== "ok") return false;
+    if (poolExistsResult.value.type !== "bool") return false;
+    return poolExistsResult.value.value;
+  } catch (error) {
+    console.error("Error checking pool exists:", error);
+    return false;
+  }
+}
+
+export async function getPoolIdForTokens(token0: string, token1: string, fee: number): Promise<string | null> {
+  try {
+    // Ensure correct token ordering
+    const token0Hex = cvToHex(principalCV(token0));
+    const token1Hex = cvToHex(principalCV(token1));
+    if (token0Hex > token1Hex) {
+      [token0, token1] = [token1, token0];
+    }
+
+    const poolIdResult = await fetchCallReadOnlyFunction({
+      contractAddress: AMM_CONTRACT_ADDRESS,
+      contractName: AMM_CONTRACT_NAME,
+      functionName: "get-pool-id",
+      functionArgs: [
+        Cl.tuple({
+          "token-0": principalCV(token0),
+          "token-1": principalCV(token1),
+          fee: uintCV(fee),
+        }),
+      ],
+      senderAddress: AMM_CONTRACT_ADDRESS,
+      network: STACKS_TESTNET,
+    });
+
+    if (poolIdResult.type !== "buffer") return null;
+    return poolIdResult.value;
+  } catch (error) {
+    console.error("Error getting pool ID:", error);
+    return null;
+  }
+}

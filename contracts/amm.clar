@@ -321,6 +321,16 @@
     )
 )
 
+
+
+;; pool-exists
+;; Given a pool ID, returns whether the pool exists
+(define-read-only (pool-exists (pool-id (buff 20)))
+    (ok (is-some (map-get? pools pool-id)))
+)
+
+
+
 ;; get-pool-data
 ;; Given a pool ID, returns the current state of the pool from the mapping
 (define-read-only (get-pool-data (pool-id (buff 20))) 
